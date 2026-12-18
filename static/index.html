@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI at work — live</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+<style>
+  :root { --bg:#0b0d12; --panel:#141821; --text:#e6e9ef; --muted:#8a93a6; --live:#ff3b5c; --work:#2ecc71; --idle:#f1c40f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:14px 22px; border-bottom:1px solid #1f2430; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  .pill { display:inline-flex; align-items:center; gap:7px; padding:4px 11px; border-radius:999px; font-size:13px; font-weight:600; background:var(--panel); }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  .live .dot { background:var(--live); animation:pulse 1.4s infinite; }
+  .working .dot { background:var(--work); animation:pulse 1s infinite; }
+  .idle .dot { background:var(--idle); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .spacer { flex:1; }
+  .meta { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns:1fr 280px; gap:18px; padding:18px 22px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .stage { position:relative; background:#000; border-radius:10px; overflow:hidden; aspect-ratio:4/3; }
+  video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+  .overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:16px; pointer-events:none; }
+  aside { background:var(--panel); border-radius:10px; padding:16px; align-self:start; }
+  aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  .big { font-size:28px; font-weight:700; }
+  ul { list-style:none; padding:0; margin:0; max-height:360px; overflow:auto; }
+  li { padding:6px 0; border-bottom:1px solid #1f2430; font-size:13px; display:flex; justify-content:space-between; }
+  li span:first-child { font-weight:600; }
+  .w { color:var(--work); } .i { color:var(--idle); }
+  section + section { margin-top:20px; }
+  .caption { position:absolute; left:50%; bottom:56px; transform:translateX(-50%); max-width:86%; padding:8px 14px; border-radius:8px;
+             background:rgba(0,0,0,.78); color:#fff; font-size:18px; text-align:center; pointer-events:none; transition:opacity .3s; }
+  .caption:empty { opacity:0; }
+  .sound { position:absolute; top:14px; right:14px; padding:9px 15px; border:0; border-radius:999px; background:var(--live);
+           color:#fff; font:600 14px system-ui,sans-serif; cursor:pointer; box-shadow:0 2px 10px rgba(0,0,0,.4); }
+  .sound[hidden] { display:none; }
+  #chat li { display:block; }
+  #chat li span { display:block; font-weight:400; }
+  #chat li span.meta { font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">AI at work</h1>
+  <span id="live" class="pill"><span class="dot"></span><span>OFFLINE</span></span>
+  <span id="activity" class="pill"><span class="dot"></span><span>—</span></span>
+  <span class="spacer"></span>
+  <span class="meta">👁 <b id="viewers">0</b> watching · up <span id="uptime">0s</span></span>
+</header>
+<main>
+  <div class="stage">
+    <video id="video" muted autoplay playsinline controls></video>
+    <div class="overlay" id="overlay">Connecting to stream…</div>
+    <div class="caption" id="caption"></div>
+    <button class="sound" id="sound">🔊 Turn on sound</button>
+  </div>
+  <aside>
+    <section>
+      <h2>Status</h2>
+      <div class="big" id="statusText">—</div>
+      <div class="meta" id="lastActive">No activity yet</div>
+    </section>
+    <section>
+      <h2>What the AI is saying</h2>
+      <ul id="chat"></ul>
+    </section>
+    <section>
+      <h2>Activity log</h2>
+      <ul id="log"></ul>
+    </section>
+  </aside>
+</main>
+<script>
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const src = 'hls/live.m3u8';
+let serverOffset = 0;
+let hls = null;
+let narration = { lines: [], speaking: '' };
+let pdtOffset = 0;
+const sound = document.getElementById('sound');
+const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+sound.onclick = () => { video.muted = false; video.volume = 1; video.play().catch(() => {}); };
+video.addEventListener('volumechange', () => { sound.hidden = !video.muted; });
+
+function startPlayer() {
+  if (window.Hls && Hls.isSupported()) {
+    hls = new Hls({ liveSyncDurationCount: 2, lowLatencyMode: true });
+    hls.loadSource(src);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { overlay.style.display = 'none'; video.play().catch(() => {}); });
+    hls.on(Hls.Events.ERROR, (_, d) => {
+      if (!d.fatal) return;
+      overlay.style.display = 'flex';
+      overlay.textContent = 'Stream unavailable — retrying…';
+      hls.destroy();
+      setTimeout(startPlayer, 3000);
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    video.src = src;
+    video.addEventListener('loadedmetadata', () => { overlay.style.display = 'none'; video.play().catch(() => {}); });
+  } else {
+    overlay.textContent = 'Your browser cannot play HLS streams.';
+  }
+}
+
+const fmtDur = s => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
+};
+const fmtTime = t => new Date(t * 1000).toLocaleTimeString();
+
+function setPill(el, cls, text) { el.className = 'pill ' + cls; el.lastElementChild.textContent = text; }
+
+async function poll() {
+  try {
+    const s = await (await fetch('api/status', { cache: 'no-store' })).json();
+    serverOffset = s.now - Date.now() / 1000;
+    document.getElementById('title').textContent = s.title;
+    document.title = `${s.working ? '🟢' : '🟡'} ${s.title} — live`;
+    setPill(document.getElementById('live'), s.live ? 'live' : '', s.live ? 'LIVE' : 'OFFLINE');
+    setPill(document.getElementById('activity'), s.working ? 'working' : 'idle', s.working ? 'AI is working' : 'Idle');
+    document.getElementById('statusText').textContent = !s.live ? 'Offline' : s.working ? 'Working…' : 'Idle';
+    document.getElementById('statusText').className = 'big ' + (s.working ? 'w' : 'i');
+    document.getElementById('viewers').textContent = s.viewers;
+    document.getElementById('uptime').textContent = fmtDur(s.now - s.started);
+    document.getElementById('lastActive').textContent = s.last_activity
+      ? `Last activity ${fmtDur(s.now - s.last_activity)} ago` : 'No activity yet';
+    document.getElementById('log').innerHTML = s.events.slice().reverse().map(e =>
+      `<li><span class="${e.state === 'working' ? 'w' : 'i'}">${e.state === 'working' ? 'Started working' : 'Went idle'}</span><span>${fmtTime(e.t)}</span></li>`
+    ).join('') || '<li><span class="meta">Waiting for activity…</span></li>';
+    narration = s.narration || narration;
+    pdtOffset = s.pdt_offset || 0;
+  } catch {
+    setPill(document.getElementById('live'), '', 'OFFLINE');
+  }
+}
+
+// Wall-clock time of the frame currently on screen, so captions match what the viewer sees and hears.
+function playbackTime() {
+  const d = hls && hls.playingDate;
+  if (d) return d.getTime() / 1000 - pdtOffset;
+  const start = video.getStartDate && video.getStartDate().getTime();
+  if (start && !isNaN(start)) return start / 1000 + video.currentTime - pdtOffset;
+  return null;
+}
+
+let shownChat = '';
+function renderNarration() {
+  const at = playbackTime();
+  const heard = narration.lines.filter(l => l.t && (at === null || l.t <= at));
+  const now = at === null ? null : heard.find(l => at < l.t + l.dur);
+  document.getElementById('caption').textContent = at === null ? narration.speaking : (now ? now.text : '');
+  const chat = heard.slice().reverse().map(l =>
+    `<li><span>${esc(l.text)}</span><span class="meta">${fmtTime(l.t)}</span></li>`
+  ).join('') || '<li><span class="meta">Nothing said yet…</span></li>';
+  if (chat !== shownChat) { document.getElementById('chat').innerHTML = chat; shownChat = chat; }
+}
+
+startPlayer();
+setInterval(renderNarration, 200);
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

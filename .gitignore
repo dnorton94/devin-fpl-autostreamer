@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.secrets/
+state/
+hls/
+*.log
+*.onnx
+*.onnx.json
+voices/
+.venv/
+venv/
